@@ -1,8 +1,8 @@
 # @thorenkoder/opencode-agentrouter
 
-OpenCode adaptation of [madgagarin/pi-agentrouter](https://github.com/madgagarin/pi-agentrouter).
+OpenCode adaptation of [shamahdev/opencode-agentrouter](https://github.com/shamahdev/opencode-agentrouter).
 
-See original [README](https://github.com/madgagarin/pi-agentrouter/README.md). This README documents only installation and differences introduced by the adaptation.
+See original [README](https://github.com/shamahdev/opencode-agentrouter#readme). This README documents only installation and differences introduced by the adaptation.
 
 ## How to Install
 
