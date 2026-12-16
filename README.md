@@ -16,6 +16,12 @@ Add `@thorenkoder/opencode-agentrouter` to your plugin list in `~/.config/openco
 }
 ```
 
+Or install it directly into OpenCode:
+
+```sh
+opencode plugin add @thorenkoder/opencode-agentrouter@latest
+```
+
 ### Local Checkout
 
 From this checkout:
