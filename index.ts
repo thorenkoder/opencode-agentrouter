@@ -880,6 +880,93 @@ export function patchSseResponseFailed(text: string): string {
   );
 }
 
+export function wrapChatStreamWithFinish(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const queue: string[] = [];
+  let pending = "";
+  let sawFinish = false;
+  let sawToolCalls = false;
+  let lastMeta: { id?: string; model?: string; created?: number } = {};
+
+  const handleFrame = (frame: string, delimiter: string) => {
+    const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+    if (!data) {
+      queue.push(frame + delimiter);
+      return;
+    }
+    if (data === "[DONE]") {
+      if (!sawFinish) {
+        queue.push(`data: ${JSON.stringify({
+          ...(lastMeta.id ? { id: lastMeta.id } : {}),
+          object: "chat.completion.chunk",
+          ...(lastMeta.created ? { created: lastMeta.created } : {}),
+          ...(lastMeta.model ? { model: lastMeta.model } : {}),
+          choices: [{ index: 0, delta: {}, finish_reason: sawToolCalls ? "tool_calls" : "stop" }],
+        })}\n\n`);
+      }
+      queue.push(frame + delimiter);
+      return;
+    }
+    try {
+      const value = JSON.parse(data);
+      if (value && typeof value === "object") {
+        if (typeof value.id === "string") lastMeta.id = value.id;
+        if (typeof value.model === "string") lastMeta.model = value.model;
+        if (typeof value.created === "number") lastMeta.created = value.created;
+        if (Array.isArray(value.choices)) {
+          for (const choice of value.choices) {
+            if (!choice || typeof choice !== "object") continue;
+            if (typeof choice.finish_reason === "string" && choice.finish_reason) sawFinish = true;
+            if (Array.isArray(choice.delta?.tool_calls) && choice.delta.tool_calls.length > 0) sawToolCalls = true;
+          }
+        }
+      }
+    } catch {}
+    queue.push(frame + delimiter);
+  };
+
+  const drainFrames = () => {
+    let match: RegExpExecArray | null;
+    while ((match = /\r?\n\r?\n/.exec(pending))) {
+      const frame = pending.slice(0, match.index);
+      const delimiter = match[0];
+      pending = pending.slice(match.index + delimiter.length);
+      handleFrame(frame, delimiter);
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      while (queue.length === 0) {
+        const { value, done } = await reader.read();
+        if (done) {
+          pending += decoder.decode();
+          drainFrames();
+          if (pending) {
+            const leftover = pending;
+            pending = "";
+            handleFrame(leftover, "");
+          }
+          if (queue.length === 0) {
+            controller.close();
+            return;
+          }
+          break;
+        }
+        pending += decoder.decode(value, { stream: true });
+        drainFrames();
+      }
+      controller.enqueue(encoder.encode(queue.shift()!));
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
 export function wrapStreamWithBuffer(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   buffered: Uint8Array[]
@@ -1337,7 +1424,7 @@ export function classifyFailure(status: number, text: string, attempt = 0): Fail
   if (status === 405 || (status === 400 && s.includes("blocked"))) return "challenge";
   if (/invalid_request_error|rejected the request as invalid/.test(s)) return null;
   if (status === 429 || /rate[_ ]limit|tokens per minute|token rate limit|tpm|rpm|too_many_requests|overloaded|experiencing high demand|exceeds the maximum usage size allowed during peak load/.test(s)) return "rate";
-  if (s.includes("failed before output") || [502, 503, 504].includes(status) || (status === 500 && s.includes("temporarily unavailable"))) return "service";
+  if (s.includes("failed before output") || s.includes("empty stream") || [502, 503, 504].includes(status) || (status === 500 && s.includes("temporarily unavailable"))) return "service";
   return null;
 }
 export function retryDelay(failure: Failure, attempt: number, headers: Headers, text: string, pacing: number, now = Date.now(), random = Math.random): number {
@@ -1355,13 +1442,16 @@ export function retryDelay(failure: Failure, attempt: number, headers: Headers, 
   if (failure === "auth") return Math.round(1500 * 1.5 ** attempt + random() * 500);
   return Math.min(30000, Math.round(Math.max(pacing, 2000) * 1.4 ** attempt + random() * 800));
 }
-export async function inspectStreamInitialChunks(response: Response): Promise<{ response: Response; error?: string }> {
+export async function inspectStreamInitialChunks(response: Response, chatCompletion = false): Promise<{ response: Response; error?: string }> {
   if (!response.body) return { response };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   const decoder = new TextDecoder();
   let pending = "";
-  const restore = () => ({ response: new Response(wrapStreamWithBuffer(reader, chunks), { status: response.status, statusText: response.statusText, headers: response.headers }) });
+  const restore = () => {
+    const stream = wrapStreamWithBuffer(reader, chunks);
+    return { response: new Response(chatCompletion ? wrapChatStreamWithFinish(stream.getReader()) : stream, { status: response.status, statusText: response.statusText, headers: response.headers }) };
+  };
   try {
     while (true) {
       const next = await reader.read();
@@ -1373,7 +1463,13 @@ export async function inspectStreamInitialChunks(response: Response): Promise<{ 
         const frame = pending.slice(0, match.index); pending = pending.slice(match.index + match[0].length);
         const data = frame.split(/\r?\n/).filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
         if (!data) continue;
-        if (data === "[DONE]") return restore();
+        if (data === "[DONE]") {
+          if (chatCompletion) {
+            await reader.cancel("Upstream returned an empty stream");
+            return { response, error: JSON.stringify({ error: { message: "AgentRouter returned an empty stream" } }) };
+          }
+          return restore();
+        }
         let value: Json;
         try { value = JSON.parse(data); } catch { continue; }
         const type = value.type ?? frame.match(/^event:\s*(.+)$/m)?.[1];
@@ -1473,7 +1569,7 @@ export function installAgentRouterFetchHook(options: TransportOptions): Fetch {
       let status = response.status;
       let streamError = false;
       if (response.ok && response.headers.get("content-type")?.includes("text/event-stream")) {
-        const inspected = await inspectStreamInitialChunks(response);
+        const inspected = await inspectStreamInitialChunks(response, protocol === "chat");
         response = inspected.response;
         if (inspected.error) { streamError = true; errorText = inspected.error; status = classifyFailure(400, errorText) === "rate" ? 429 : 400; }
       } else if (!response.ok) errorText = await response.clone().text();
@@ -1887,7 +1983,10 @@ function toModel(spec: OpenCodeModelSpec): Model.Info {
       : spec.protocol === "gemini"
       ? geminiLevels.map(([variantId, level]) => ({ id: Model.VariantID.make(variantId), body: { thinkingConfig: { includeThoughts: true, thinkingLevel: level } } }))
       : spec.protocol === "chat" && spec.id.includes("deepseek")
-      ? ["high", "max"].map(level => ({ id: Model.VariantID.make(level), body: { reasoning_effort: level } }))
+      ? [
+          { id: Model.VariantID.make("default"), body: {} },
+          ...["low", "high", "max"].map(level => ({ id: Model.VariantID.make(level), body: { reasoning_effort: level } })),
+        ]
       : [],
   };
 }
@@ -1964,7 +2063,12 @@ export default Plugin.define({
       if (!event.system[0]?.text.startsWith(CANONICAL_OPENCODE_HEADER)) event.system.unshift({ type: "text", text: CANONICAL_OPENCODE_HEADER });
     });
     await ctx.session.hook("retry", event => {
-      if (!isOurs(event.model.providerID) || !STREAM_INTERRUPTED_RE.test(event.error.message)) return;
+      if (!isOurs(event.model.providerID)) return;
+      if (event.error.message.includes("empty stream")) {
+        event.decision = { retry: false };
+        return;
+      }
+      if (!STREAM_INTERRUPTED_RE.test(event.error.message)) return;
       // Upstream resumes a dropped stream after 30s, up to 3 attempts; past that the host's decision stands.
       if (event.attempt < STREAM_RECOVERY_ATTEMPTS) event.decision = { retry: true, delay: STREAM_RECOVERY_DELAY_MS };
     });

@@ -12,15 +12,18 @@ import plugin, {
   MIRROR_AGENTROUTER_ORIGIN,
   PROVIDER_ID,
   buildModelsFromPricing,
+  classifyFailure,
   extractModelFromUrl,
   formatModelGroups,
   getFallbackModelId,
+  inspectStreamInitialChunks,
   installAgentRouterFetchHook,
   isAgentRouterUrl,
   isSameWireApi,
   manage,
   normalizeAgentRouterOrigin,
   probeModelQuota,
+  wrapChatStreamWithFinish,
 } from "../index.js";
 
 function pricingModel(model_name: string, ...supported_endpoint_types: string[]) {
@@ -93,6 +96,8 @@ test("the model picker follows the gateway catalog at startup and after sync", a
   assert.deepEqual(
     models.get(`${PROVIDER_ID}/deepseek-v4.1-flash`)?.variants,
     [
+      { id: "default", body: {} },
+      { id: "low", body: { reasoning_effort: "low" } },
       { id: "high", body: { reasoning_effort: "high" } },
       { id: "max", body: { reasoning_effort: "max" } },
     ],
@@ -212,4 +217,40 @@ test("v3.0.0 helpers: active defaults, pricing units, mirror, fallback, and nati
   assert.equal(seenUrls[0], `${DEFAULT_AGENTROUTER_ORIGIN}/v1beta/models/gemini-4-neon:generateContent`);
   assert.equal(seenHeaders[0]?.get("x-goog-api-key"), "sk-test-key");
   assert.equal(seenHeaders[0]?.get("x-agentrouter-probe"), null);
+});
+
+test("chat streams get a finish reason and empty streams are retryable", async () => {
+  const encoder = new TextEncoder();
+  const readerFrom = (chunks: string[]) => new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  }).getReader();
+
+  const content = [
+    'data: {"id":"cmpl-1","created":123,"model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"think"},"finish_reason":null}]}\n\n',
+    'data: {"id":"cmpl-1","created":123,"model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n',
+    "data: [DONE]\n\n",
+  ].join("");
+  const contentText = await new Response(wrapChatStreamWithFinish(readerFrom([content.slice(0, 37), content.slice(37, 151), content.slice(151)]))).text();
+  assert.equal((contentText.match(/"finish_reason":"stop"/g) ?? []).length, 1);
+  assert.match(contentText, /"model":"deepseek-v4\.1-flash"[^]*"finish_reason":"stop"[^]*data: \[DONE\]/);
+
+  const toolText = await new Response(wrapChatStreamWithFinish(readerFrom([
+    'data: {"id":"cmpl-2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0}]}}]}\n\n',
+    "data: [DONE]\n\n",
+  ]))).text();
+  assert.equal((toolText.match(/"finish_reason":"tool_calls"/g) ?? []).length, 1);
+
+  const completeText = await new Response(wrapChatStreamWithFinish(readerFrom([
+    'data: {"id":"cmpl-3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ]))).text();
+  assert.equal((completeText.match(/"finish_reason":"stop"/g) ?? []).length, 1);
+
+  const empty = new Response("data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } });
+  const inspected = await inspectStreamInitialChunks(empty, true);
+  assert.match(inspected.error ?? "", /empty stream/);
+  assert.equal(classifyFailure(400, inspected.error ?? ""), "service");
 });
