@@ -40,9 +40,9 @@ jobs:
           import assert from 'node:assert/strict';
           import { readFile } from 'node:fs/promises';
           const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-          assert.equal(pkg.name, '@shamah/opencode-agentrouter');
+          assert.equal(pkg.name, '@thorenkoder/opencode-agentrouter');
           assert.equal(process.env.RELEASE_TAG, `v${pkg.version}`, 'Release tag must match package.json version');
-          assert.equal(pkg.repository.url, 'git+https://github.com/shamahdev/opencode-agentrouter.git');
+          assert.equal(pkg.repository.url, 'git+https://github.com/thorenkoder/opencode-agentrouter.git');
           NODE
 
       - name: Install dependencies

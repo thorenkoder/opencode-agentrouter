@@ -90,6 +90,13 @@ test("the model picker follows the gateway catalog at startup and after sync", a
   for (const [id, name] of liveNames) assert.equal(models.get(`${PROVIDER_ID}/${id}`)?.name, name);
   assert.equal(models.get(`${PROVIDER_ID}/gpt-6.2-sol`)?.package, "aisdk:@ai-sdk/openai");
   assert.equal(models.get(`${PROVIDER_ID}/deepseek-v4.1-flash`)?.package, "aisdk:@ai-sdk/openai-compatible");
+  assert.deepEqual(
+    models.get(`${PROVIDER_ID}/deepseek-v4.1-flash`)?.variants,
+    [
+      { id: "high", body: { reasoning_effort: "high" } },
+      { id: "max", body: { reasoning_effort: "max" } },
+    ],
+  );
   assert.equal(models.get(`${PROVIDER_ID}/gemini-4-carbon`)?.package, "aisdk:@ai-sdk/google");
   assert.equal(models.get(`${PROVIDER_ID}/gemini-4-neon`)?.package, "aisdk:@ai-sdk/google");
   assert.deepEqual(

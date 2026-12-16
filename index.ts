@@ -1886,6 +1886,8 @@ function toModel(spec: OpenCodeModelSpec): Model.Info {
       ? ["low", "medium", "high"].map(level => ({ id: Model.VariantID.make(level), body: { thinking: { type: "adaptive" }, output_config: { effort: level } } }))
       : spec.protocol === "gemini"
       ? geminiLevels.map(([variantId, level]) => ({ id: Model.VariantID.make(variantId), body: { thinkingConfig: { includeThoughts: true, thinkingLevel: level } } }))
+      : spec.protocol === "chat" && spec.id.includes("deepseek")
+      ? ["high", "max"].map(level => ({ id: Model.VariantID.make(level), body: { reasoning_effort: level } }))
       : [],
   };
 }

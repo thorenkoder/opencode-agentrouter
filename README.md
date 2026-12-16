@@ -1,4 +1,4 @@
-# @shamah/opencode-agentrouter
+# @thorenkoder/opencode-agentrouter
 
 OpenCode adaptation of [madgagarin/pi-agentrouter](https://github.com/madgagarin/pi-agentrouter).
 
@@ -8,11 +8,11 @@ See original [README](https://github.com/madgagarin/pi-agentrouter/README.md). T
 
 ### NPM Package
 
-Add `@shamah/opencode-agentrouter` to your plugin list in `~/.config/opencode/opencode.json`:
+Add `@thorenkoder/opencode-agentrouter` to your plugin list in `~/.config/opencode/opencode.json`:
 
 ```json
 {
-  "plugins": ["@shamah/opencode-agentrouter"]
+  "plugins": ["@thorenkoder/opencode-agentrouter"]
 }
 ```
 
